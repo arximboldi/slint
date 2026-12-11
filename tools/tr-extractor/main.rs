@@ -107,6 +107,15 @@ fn main() -> std::io::Result<()> {
         std::process::exit(-1);
     }
 
+    // rspolib writes a comment line wider than the wrap width without its `#.` prefix,
+    // https://github.com/mondeja/rspolib/issues/17
+    let comment_width = messages.options.wrapwidth.saturating_sub("#. ".len()).max(1);
+    for entry in &mut messages.entries {
+        for comment in [&mut entry.comment, &mut entry.tcomment].into_iter().flatten() {
+            *comment = wrap_comment(comment, comment_width);
+        }
+    }
+
     messages.save(&output.to_string_lossy());
     Ok(())
 }
@@ -283,6 +292,55 @@ fn get_comments_before_line(token: i_slint_compiler::parser::SyntaxToken) -> Opt
         }
         token = token.prev_token()?;
     }
+}
+
+/// Wraps `text` so that no line is wider than `width` columns.
+/// Breaks between words where possible, and inside a word that is wider than `width`.
+fn wrap_comment(text: &str, width: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if line.width() <= width {
+            lines.push(line.to_string());
+            continue;
+        }
+        let mut current = String::new();
+        for word in line.split_whitespace() {
+            if !current.is_empty() {
+                if current.width() + 1 + word.width() <= width {
+                    current.push(' ');
+                } else {
+                    lines.push(std::mem::take(&mut current));
+                }
+            }
+            for c in word.chars() {
+                if !current.is_empty() && current.width() + c.width().unwrap_or(0) > width {
+                    lines.push(std::mem::take(&mut current));
+                }
+                current.push(c);
+            }
+        }
+        lines.push(current);
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn test_wrap_comment() {
+    assert_eq!(wrap_comment("short\nlines   stay", 12), "short\nlines   stay");
+    assert_eq!(wrap_comment("one two three four", 9), "one two\nthree\nfour");
+    assert_eq!(wrap_comment("a https://example.com/x b", 9), "a\nhttps://e\nxample.co\nm/x b");
+    assert_eq!(wrap_comment("日本語のテキスト", 6), "日本語\nのテキ\nスト");
+}
+
+#[test]
+fn rspolib_still_drops_comment_prefix() {
+    let entry = rspolib::POEntry { comment: Some("word ".repeat(30)), ..Default::default() };
+    assert!(
+        entry.to_string().lines().any(|l| l.starts_with("word")),
+        "rspolib prefixes wrapped comment lines now (mondeja/rspolib#17): remove wrap_comment"
+    );
 }
 
 #[test]
